@@ -1,0 +1,302 @@
+import org.hibernate.Session;
+import org.hibernate.SessionFactory;
+import org.hibernate.cfg.Environment;
+import org.springframework.context.annotation.*;
+import org.springframework.orm.hibernate5.HibernateTransactionManager;
+import org.springframework.orm.hibernate5.LocalSessionFactoryBean;
+import org.springframework.stereotype.Repository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.annotation.Transactional;
+
+import javax.persistence.*;
+import javax.sql.DataSource;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import java.util.List;
+import java.util.Properties;
+
+// Main container class holding all parts
+public class SpringHibernateDemo {
+
+    // ========== Part a: Dependency Injection ==========
+
+    public interface MessageService {
+        void send(String message);
+    }
+
+    public static class EmailService implements MessageService {
+        @Override
+        public void send(String message) {
+            System.out.println("Sending email: " + message);
+        }
+    }
+
+    @Configuration
+    public static class AppConfig {
+        @Bean
+        public MessageService emailService() {
+            return new EmailService();
+        }
+
+        @Bean
+        public MessageProcessor messageProcessor() {
+            return new MessageProcessor(emailService()); // DI by constructor
+        }
+    }
+
+    public static class MessageProcessor {
+        private final MessageService messageService;
+
+        public MessageProcessor(MessageService messageService) {
+            this.messageService = messageService;
+        }
+
+        public void process(String msg) {
+            messageService.send(msg);
+        }
+    }
+
+    // ========== Part b: Hibernate Student CRUD with MySQL ==========
+
+    @Entity
+    @Table(name = "students")
+    public static class Student {
+        @Id
+        @GeneratedValue(strategy = GenerationType.IDENTITY)
+        private Long id;
+
+        private String name;
+
+        public Student() {}
+
+        public Student(String name) { this.name = name; }
+
+        public Long getId() { return id; }
+        public String getName() { return name; }
+        public void setId(Long id) { this.id = id; }
+        public void setName(String name) { this.name = name; }
+
+        @Override
+        public String toString() {
+            return "Student{id=" + id + ", name='" + name + "\'}";
+        }
+    }
+
+    @Repository
+    public static class StudentDao {
+        private final SessionFactory sessionFactory;
+
+        public StudentDao(SessionFactory sessionFactory) {
+            this.sessionFactory = sessionFactory;
+        }
+
+        public void save(Student student) {
+            sessionFactory.getCurrentSession().saveOrUpdate(student);
+        }
+
+        public Student get(Long id) {
+            return sessionFactory.getCurrentSession().get(Student.class, id);
+        }
+
+        public List<Student> getAll() {
+            return sessionFactory.getCurrentSession()
+                    .createQuery("from Student", Student.class)
+                    .getResultList();
+        }
+
+        public void delete(Student student) {
+            sessionFactory.getCurrentSession().delete(student);
+        }
+    }
+
+    // ========== Part c: Transaction Management with Bank Accounts ==========
+
+    @Entity
+    @Table(name = "accounts")
+    public static class Account {
+        @Id
+        @GeneratedValue(strategy = GenerationType.IDENTITY)
+        private Long id;
+
+        private String owner;
+
+        private double balance;
+
+        public Account() {}
+
+        public Account(String owner, double balance) {
+            this.owner = owner;
+            this.balance = balance;
+        }
+
+        public Long getId() { return id; }
+        public String getOwner() { return owner; }
+        public double getBalance() { return balance; }
+        public void setId(Long id) { this.id = id; }
+        public void setOwner(String owner) { this.owner = owner; }
+        public void setBalance(double balance) { this.balance = balance; }
+
+        @Override
+        public String toString() {
+            return "Account{id=" + id + ", owner='" + owner + "', balance=" + balance + "}";
+        }
+    }
+
+    @Repository
+    public static class AccountDao {
+        private final SessionFactory sessionFactory;
+
+        public AccountDao(SessionFactory sessionFactory) {
+            this.sessionFactory = sessionFactory;
+        }
+
+        public Account get(Long id) {
+            return sessionFactory.getCurrentSession().get(Account.class, id);
+        }
+
+        public void save(Account account) {
+            sessionFactory.getCurrentSession().saveOrUpdate(account);
+        }
+    }
+
+    @Service
+    @Transactional
+    public static class BankingService {
+
+        private final AccountDao accountDao;
+
+        public BankingService(AccountDao accountDao) {
+            this.accountDao = accountDao;
+        }
+
+        public void transfer(Long fromId, Long toId, double amount) {
+            Account from = accountDao.get(fromId);
+            Account to = accountDao.get(toId);
+
+            if (from == null || to == null)
+                throw new RuntimeException("Account not found");
+
+            if (from.getBalance() < amount)
+                throw new RuntimeException("Insufficient funds");
+
+            from.setBalance(from.getBalance() - amount);
+            to.setBalance(to.getBalance() + amount);
+
+            accountDao.save(from);
+            accountDao.save(to);
+
+            System.out.println("Transferred $" + amount + " from " + from.getOwner() + " to " + to.getOwner());
+        }
+    }
+
+    // ========== Spring Configuration ==========
+
+    @Configuration
+    @EnableTransactionManagement
+    @ComponentScan(basePackageClasses = SpringHibernateDemo.class)
+    public static class Config {
+
+        @Bean
+        public DataSource dataSource() {
+            DriverManagerDataSource ds = new DriverManagerDataSource();
+            ds.setDriverClassName("com.mysql.cj.jdbc.Driver");
+            ds.setUrl("jdbc:mysql://localhost:3306/testdb?useSSL=false&serverTimezone=UTC");
+            ds.setUsername("root");
+            ds.setPassword("password");
+            return ds;
+        }
+
+        @Bean
+        public LocalSessionFactoryBean sessionFactory() {
+            LocalSessionFactoryBean lsfb = new LocalSessionFactoryBean();
+            lsfb.setDataSource(dataSource());
+            lsfb.setPackagesToScan(SpringHibernateDemo.class.getPackage().getName());
+            Properties props = new Properties();
+            props.put(Environment.DIALECT, "org.hibernate.dialect.MySQL8Dialect");
+            props.put(Environment.HBM2DDL_AUTO, "update");
+            props.put(Environment.SHOW_SQL, "true");
+            lsfb.setHibernateProperties(props);
+            return lsfb;
+        }
+
+        @Bean
+        public HibernateTransactionManager transactionManager(SessionFactory sessionFactory) {
+            return new HibernateTransactionManager(sessionFactory);
+        }
+
+        @Bean
+        public StudentDao studentDao(SessionFactory sf) { return new StudentDao(sf); }
+
+        @Bean
+        public AccountDao accountDao(SessionFactory sf) { return new AccountDao(sf); }
+
+        @Bean
+        public BankingService bankingService(AccountDao accountDao) { return new BankingService(accountDao); }
+    }
+
+    // ========== Main application demonstrating all parts ==========
+
+    public static void main(String[] args) {
+        AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext(Config.class);
+
+        // Part a: DI demonstration
+        MessageProcessor processor = ctx.getBean(MessageProcessor.class);
+        if (processor == null) {
+            // Manually create MessageProcessor bean for demo since not in Config
+            processor = new MessageProcessor(new EmailService());
+        }
+        processor.process("Hello Dependency Injection!");
+
+        // Part b: Student CRUD demo
+        StudentDao studentDao = ctx.getBean(StudentDao.class);
+        ctx.getBean(org.springframework.transaction.PlatformTransactionManager.class);
+
+        ctx.getBean(org.springframework.transaction.support.TransactionTemplate.class);
+
+        SessionFactory sessionFactory = ctx.getBean(SessionFactory.class);
+
+        Session session = sessionFactory.openSession();
+        session.beginTransaction();
+
+        Student s = new Student("Alice");
+        studentDao.save(s);
+
+        Student retrievedStudent = studentDao.get(s.getId());
+        System.out.println("Retrieved student: " + retrievedStudent);
+
+        session.getTransaction().commit();
+        session.close();
+
+        // Part c: Banking transfer demo with transaction management
+        Session session2 = sessionFactory.openSession();
+        session2.beginTransaction();
+
+        AccountDao accountDao = ctx.getBean(AccountDao.class);
+        BankingService bankingService = ctx.getBean(BankingService.class);
+
+        Account acc1 = new Account("John", 1000.0);
+        Account acc2 = new Account("Jane", 500.0);
+        accountDao.save(acc1);
+        accountDao.save(acc2);
+
+        session2.getTransaction().commit();
+        session2.close();
+
+        try {
+            bankingService.transfer(acc1.getId(), acc2.getId(), 300);
+        } catch (Exception e) {
+            System.err.println("Transfer failed: " + e.getMessage());
+        }
+
+        System.out.println("Final Account Details:");
+        Session session3 = sessionFactory.openSession();
+        session3.beginTransaction();
+        System.out.println(accountDao.get(acc1.getId()));
+        System.out.println(accountDao.get(acc2.getId()));
+        session3.getTransaction().commit();
+        session3.close();
+
+        ctx.close();
+    }
+}
